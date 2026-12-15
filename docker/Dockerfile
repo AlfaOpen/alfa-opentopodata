@@ -1,8 +1,9 @@
 # Container for packages that need to be built from source but have massive dev dependencies.
-FROM python:3.11.10-slim-bookworm as builder
+FROM python:3.11.10-slim-bookworm AS builder
+# Retry flaky mirrors, and fail at the update instead of later with "Unable to locate package".
 RUN set -e && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=5 update --error-on=any && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         gcc \
         python3.11-dev
 
@@ -13,8 +14,8 @@ RUN pip config set global.disable-pip-version-check true && \
 # The actual container.
 FROM python:3.11.10-slim-bookworm
 RUN set -e && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=5 update --error-on=any && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         inotify-tools \
         nano \
         nginx \

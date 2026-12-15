@@ -17,6 +17,9 @@ variables:
   DOCKER_TLS_VERIFY: "1"
   DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
   DOCKER_DRIVER: overlay2
+  # RUN steps use the dind container's network (the pod's) instead of dind's own bridge:
+  # through the bridge, apt-get downloads from deb.debian.org stall and time out.
+  DOCKER_BUILD_FLAGS: "--network=host"
   GIT_DEPTH: "0"
   IMAGE_NAME: alfa-opentopodata
   STAGE_BRANCH: stage
@@ -48,7 +51,8 @@ variables:
     echo "Tag $RELEASE_TAG already exists on this commit, skipping"
   else
     git tag -a "$RELEASE_TAG" -m "[ci skip] release $RELEASE_TAG"
-    git push origin "$RELEASE_TAG"
+    # ci.skip: the tagged commit is already tested, a tag pipeline would only rerun the tests
+    git push -o ci.skip origin "$RELEASE_TAG"
   fi
 
 .git_op: &do_git
@@ -87,7 +91,7 @@ build-and-push-image:
     - *get_tag
   script:
     - echo $HARBOR_PASSWORD | docker login $HARBOR_URL -u $HARBOR_USERNAME --password-stdin
-    - docker build -f docker/Dockerfile -t $IMAGE_NAME:$RELEASE_TAG .
+    - docker build $DOCKER_BUILD_FLAGS -f docker/Dockerfile -t $IMAGE_NAME:$RELEASE_TAG .
     - docker tag $IMAGE_NAME:$RELEASE_TAG $HARBOR_HOST/$HARBOR_PROJECT/$IMAGE_NAME:$RELEASE_TAG
     - docker push $HARBOR_HOST/$HARBOR_PROJECT/$IMAGE_NAME:$RELEASE_TAG
   rules:
