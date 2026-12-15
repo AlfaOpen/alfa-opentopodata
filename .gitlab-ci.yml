@@ -23,16 +23,33 @@ variables:
   MAIN_BRANCH: main-alfameg
   RELEASE_END: "-RELEASE"
   DEMO_END: "-DEMO"
+  K8S_RESOURCES_REPO: developteam/digisat-team/saturn/infrastructure/k8s-resources
   K8S_RESOURCES_BRANCH: main
-  K8S_RESOURCE_PATH: dem-api
+  K8S_RESOURCE_PATH: toximod-api
+  # opentopodata is the second container of the toximod-api pod: the release updates only its image
+  K8S_CONTAINER_NAME: opentopodata
 
 .get_tag: &get_tag |
-  VERSION_NUMBER="$(grep -E -o '^[0-9]+\.[0-9]+\.[0-9]+' VERSION)"
+  VERSION_NUMBER="$(grep -E -o '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?' VERSION)"
   test -n "$VERSION_NUMBER"
   IMAGE_TAG="v${VERSION_NUMBER}"
   RELEASE_TAG="${IMAGE_TAG}${RELEASE}"
   export VERSION_NUMBER IMAGE_TAG RELEASE_TAG
   echo "Building release image ${RELEASE_TAG}"
+
+# Idempotent: a retried job finds the tag it already pushed and goes on.
+# A tag on a different commit means VERSION was not bumped: fail.
+.push_tag: &push_tag |
+  if git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+    if [ "$(git rev-list -n 1 "$RELEASE_TAG")" != "$CI_COMMIT_SHA" ]; then
+      echo "Tag $RELEASE_TAG already exists on another commit: bump VERSION"
+      exit 1
+    fi
+    echo "Tag $RELEASE_TAG already exists on this commit, skipping"
+  else
+    git tag -a "$RELEASE_TAG" -m "[ci skip] release $RELEASE_TAG"
+    git push origin "$RELEASE_TAG"
+  fi
 
 .git_op: &do_git
   - apk add --no-cache git openssh curl bash
@@ -94,23 +111,24 @@ release-stage:
     - export REPO_URL="https://$CI_USER:$CI_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git"
     - git remote set-url origin "$REPO_URL"
     - git fetch --tags --prune
-    - git tag -a "$RELEASE_TAG" -m "[ci skip] release $RELEASE_TAG"
-    - git push origin "$RELEASE_TAG"
+    - *push_tag
     - export NEW_IMAGE="$HARBOR_HOST/$HARBOR_PROJECT/$IMAGE_NAME:$RELEASE_TAG"
     - export ENVIRONMENT="$ENVIRONMENT"
     - mkdir /k8s
     - cd /k8s
-    - git clone https://$CI_USER:$CI_TOKEN@gitlab.alfameg.it/developteam/inest-team/infrastructure/k8s-resources
+    - git clone --branch "$K8S_RESOURCES_BRANCH" "https://$CI_USER:$CI_TOKEN@$CI_SERVER_HOST/$K8S_RESOURCES_REPO.git" k8s-resources
     - cd /k8s/k8s-resources/
     - git config pull.rebase true
-    - yq eval ".spec.template.spec.containers[0].image = \"$NEW_IMAGE\"" -i /k8s/k8s-resources/$K8S_RESOURCE_PATH/$ENVIRONMENT/deployment.yml
+    - export DEPLOYMENT_FILE="/k8s/k8s-resources/$K8S_RESOURCE_PATH/$ENVIRONMENT/deployment.yml"
+    - yq -e '.spec.template.spec.containers[] | select(.name == env(K8S_CONTAINER_NAME))' "$DEPLOYMENT_FILE" > /dev/null
+    - yq -i '(.spec.template.spec.containers[] | select(.name == env(K8S_CONTAINER_NAME))).image = env(NEW_IMAGE)' "$DEPLOYMENT_FILE"
     - git add .
     - git commit -m "[ci skip] update container image to $RELEASE_TAG"
     - git push origin $K8S_RESOURCES_BRANCH
   rules:
     - if: $CI_COMMIT_BRANCH == $STAGE_BRANCH
       variables:
-        ENVIRONMENT: "stage"
+        ENVIRONMENT: "digisat-stage"
         RELEASE: "$DEMO_END"
       when: manual
     - if: $BRANCH_NAME != $STAGE_BRANCH
@@ -133,23 +151,24 @@ main-release:
     - export REPO_URL="https://$CI_USER:$CI_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git"
     - git remote set-url origin "$REPO_URL"
     - git fetch --tags --prune
-    - git tag -a "$RELEASE_TAG" -m "[ci skip] release $RELEASE_TAG"
-    - git push origin "$RELEASE_TAG"
+    - *push_tag
     - export NEW_IMAGE="$HARBOR_HOST/$HARBOR_PROJECT/$IMAGE_NAME:$RELEASE_TAG"
     - export ENVIRONMENT="$ENVIRONMENT"
     - mkdir /k8s
     - cd /k8s
-    - git clone https://$CI_USER:$CI_TOKEN@gitlab.alfameg.it/developteam/inest-team/infrastructure/k8s-resources
+    - git clone --branch "$K8S_RESOURCES_BRANCH" "https://$CI_USER:$CI_TOKEN@$CI_SERVER_HOST/$K8S_RESOURCES_REPO.git" k8s-resources
     - cd /k8s/k8s-resources/
     - git config pull.rebase true
-    - yq eval ".spec.template.spec.containers[0].image = \"$NEW_IMAGE\"" -i /k8s/k8s-resources/$K8S_RESOURCE_PATH/$ENVIRONMENT/deployment.yml
+    - export DEPLOYMENT_FILE="/k8s/k8s-resources/$K8S_RESOURCE_PATH/$ENVIRONMENT/deployment.yml"
+    - yq -e '.spec.template.spec.containers[] | select(.name == env(K8S_CONTAINER_NAME))' "$DEPLOYMENT_FILE" > /dev/null
+    - yq -i '(.spec.template.spec.containers[] | select(.name == env(K8S_CONTAINER_NAME))).image = env(NEW_IMAGE)' "$DEPLOYMENT_FILE"
     - git add .
     - git commit -m "[ci skip] update container image to $RELEASE_TAG"
     - git push origin $K8S_RESOURCES_BRANCH
   rules:
     - if: $CI_COMMIT_BRANCH == $MAIN_BRANCH
       variables:
-        ENVIRONMENT: "production"
+        ENVIRONMENT: "digisat-production"
         RELEASE: "$RELEASE_END"
       when: manual
     - if: $BRANCH_NAME != $MAIN_BRANCH
